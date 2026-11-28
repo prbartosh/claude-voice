@@ -1,0 +1,16 @@
+{
+  "_info": "voice: preset 0-4 zenskie, 5-9 meskie. mix: wlasny glos z mieszanki presetow, np. {\"5\": 0.6, \"7\": 0.4} (gdy niepusty, voice jest ignorowany). speed: 1.0 normalnie. steps: 5 szybciej, 8 lepiej. lexicon: slownik wymowy {\"tekst\": \"jak czytac\"}, np. {\"Jira\": \"Dzira\"}; cale slowa i frazy, bez wielkosci liter, formy odmienione osobno. Mozesz tez poprosic Claude'a o zmiane glosu albo wymowy. session_voices: rownolegle sesje Claude mowia lekko roznymi wariantami glosu (pierwsza sesja glosem bazowym); variants: null = automatycznie dwa sasiednie presety tej samej plci, albo lista np. [6, 7]; variant_weight: sila roznicy 0-1. announce_project: gdy zmienia sie mowiaca sesja, najpierw krotka nazwa projektu. max_wait: po ilu sekundach czekania wypowiedz wypada, max_queue: ile wypowiedzi moze czekac naraz.",
+  "voice": 5,
+  "mix": {},
+  "speed": 1.05,
+  "steps": 8,
+  "threads": 4,
+  "max_chars": 1200,
+  "lexicon": {},
+  "session_voices": true,
+  "variants": null,
+  "variant_weight": 0.3,
+  "announce_project": true,
+  "max_wait": 60,
+  "max_queue": 3
+}
