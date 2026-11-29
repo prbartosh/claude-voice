@@ -50,7 +50,7 @@ IDLE = int(os.environ.get("CLAUDE_VOICE_IDLE", "600"))  # daemon kończy się po
 STALE = 600  # katalogi w tmp/ starsze niż 10 min to resztki po zabitych procesach (poza last-*)
 SLOTS = 3  # głosy sesji: slot 0 = głos bazowy, 1 i 2 = warianty
 DEFAULTS = {"voice": 5, "mix": {}, "speed": 1.05, "steps": 8, "threads": 4, "max_chars": 1200, "lexicon": {},
-            "session_voices": True, "variants": None, "variant_weight": 0.3, "announce_project": True,
+            "session_voices": True, "variants": None, "variant_weight": 0.6, "announce_project": True, "announce_speed": 1.0,
             "max_wait": 60, "max_queue": 3}
 
 INSTRUCTIONS = """\
@@ -253,6 +253,11 @@ def project_label(project):
     """Zapowiedź projektu: nazwa z myślnikami i podkreśleniami jako spacje, z kropką; bez projektu "Claude Desktop."."""
     name = " ".join(re.sub(r"[-_]+", " ", project or "").split()).rstrip(".!?,;: ")
     return (name or "Claude Desktop") + "."
+
+
+def announce_cfg(cfg):
+    """Konfiguracja zapowiedzi projektu: własne tempo announce_speed (0.7-1.5, domyślnie 1.0), niezależne od speed."""
+    return dict(cfg, speed=cfg_num(cfg, "announce_speed", 0.7, 1.5))
 
 
 def truncate(t, limit):
@@ -557,7 +562,7 @@ class Speaker:
                     ok = False
                     break
                 path = os.path.join(work, f"{name}.wav")
-                self.render(part, path, cfg, slot)
+                self.render(part, path, cfg if own else announce_cfg(cfg), slot)
                 if keep and own:
                     last["wavs"].append(path)
                 if self.player and self.player.wait() != 0:
@@ -588,7 +593,7 @@ class Speaker:
         paths = list(last["wavs"])
         if announce and cfg.get("announce_project") and not self.cancelled(cid, token):
             path = os.path.join(last_dir(cid), "a.wav")
-            self.render(apply_lexicon(announce, cfg.get("lexicon")), path, cfg, slot)
+            self.render(apply_lexicon(announce, cfg.get("lexicon")), path, announce_cfg(cfg), slot)
             paths.insert(0, path)
         self.player = None
         try:
