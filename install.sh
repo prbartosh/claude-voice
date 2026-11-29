@@ -1,6 +1,7 @@
 #!/bin/bash
 # Lokalny głos dla Claude (serwer MCP dla Claude Code i Claude Desktop), macOS na Apple Silicon.
-#   bash install.sh              instalacja / aktualizacja
+#   bash install.sh              instalacja / aktualizacja (bez --lang: obecny język mowy albo pytanie, domyślnie pl)
+#   bash install.sh --lang kod   to samo z domyślnym językiem mowy, np. pl, en, de
 #   bash install.sh --uninstall  usunięcie (wpisy w konfiguracjach i ~/.claude-voice)
 set -euo pipefail
 
@@ -14,20 +15,83 @@ PINNED_DATE="2026-11-28"  # zależności pośrednie mcp w wersjach z tego dnia (
 MODEL_NAME="sherpa-onnx-supertonic-3-tts-int8-2026-05-11"
 MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$MODEL_NAME.tar.bz2"
 MODEL_SHA256="82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427"
+LANGS="en ko ja ar bg cs da de el es et fi fr hi hr hu id it lt lv nl pl pt ro ru sk sl sv tr uk vi"  # Supertonic 3, jak LANGS w server.py
 
 [[ "$(uname)" == "Darwin" ]] || { echo "Ten instalator jest dla macOS."; exit 1; }
 
 CLAUDE="$(command -v claude || true)"
 [[ -z "$CLAUDE" && -x "$HOME/.local/bin/claude" ]] && CLAUDE="$HOME/.local/bin/claude"
 
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+valid_lang() { [[ "$1" =~ ^[a-z]{2}$ && " $LANGS " == *" $1 "* ]]; }
+
+VOICE_LANG=""
+case "${1:-}" in
+  ""|--uninstall) ;;
+  --lang)
+    VOICE_LANG="$(lower "${2:-}")"
+    valid_lang "$VOICE_LANG" || { echo "Nieznany kod języka: '$VOICE_LANG'. Obsługiwane: $LANGS"; exit 1; }
+    ;;
+  *)
+    echo "Użycie: bash install.sh [--lang kod | --uninstall]"
+    exit 1
+    ;;
+esac
+
+# Odczyt (bez argumentu) albo zapis "lang" w $DIR/config.json; pozostałe klucze bez zmian, zapis atomowy. Wypisuje obecny "lang".
+config_lang() {
+  "$PY" - "$DIR/config.json" "${1:-}" <<'PY'
+import json, os, shutil, sys
+path, lang = sys.argv[1:]
+try:
+    with open(path) as f:
+        cfg = json.load(f)
+except ValueError as e:
+    sys.exit(f"Nie mogę sparsować {path}: {e}. Popraw plik i uruchom ponownie.")
+if not isinstance(cfg, dict):
+    sys.exit(f"{path}: oczekiwany obiekt JSON. Popraw plik i uruchom ponownie.")
+if lang and cfg.get("lang") != lang:
+    cfg["lang"] = lang
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+print(cfg["lang"] if isinstance(cfg.get("lang"), str) else "")
+PY
+}
+
+# Domyślny język mowy: --lang, inaczej poprawny wpis z config.json, inaczej pytanie (terminal) albo pl.
+choose_lang() {
+  local cur
+  cur="$(lower "$(config_lang)")"
+  if [[ -z "$VOICE_LANG" ]]; then
+    if valid_lang "$cur"; then
+      VOICE_LANG="$cur"
+    elif [[ -t 0 ]]; then
+      while :; do
+        read -r -p "  Domyślny język mowy, kod (Enter = pl; dostępne: $LANGS): " VOICE_LANG || VOICE_LANG=""
+        VOICE_LANG="$(lower "${VOICE_LANG:-pl}")"
+        valid_lang "$VOICE_LANG" && break
+        echo "  Nieznany kod: '$VOICE_LANG'."
+      done
+    else
+      VOICE_LANG="pl"
+    fi
+  fi
+  config_lang "$VOICE_LANG" >/dev/null
+  echo "  domyślny język mowy: $VOICE_LANG"
+}
+
 # Scala ~/.claude/settings.json i konfigurację Claude Desktop: kopia zapasowa, cudze wpisy zostają.
 # Tryb check (przed jakąkolwiek zmianą): typy pól, które ruszamy, i cudzy serwer MCP o nazwie voice.
 patch_configs() {
   local py=python3
   [[ -x "$PY" ]] && py="$PY"
-  "$py" - "$1" "$SETTINGS" "$DESKTOP" "$HOME/.claude.json" "$PY" "$DIR/server.py" <<'PY'
+  "$py" - "$1" "$SETTINGS" "$DESKTOP" "$HOME/.claude.json" "$PY" "$DIR/server.py" "${VOICE_LANG:-pl}" <<'PY'
 import json, os, shutil, sys, time
-mode, settings, desktop, claude_json, py, server = sys.argv[1:]
+mode, settings, desktop, claude_json, py, server, lang = sys.argv[1:]
 MARKS = ("/.claude-voice/server.py", "/.claude/voice/speak.py")  # bieżąca i stara (hookowa) wersja
 
 
@@ -106,9 +170,10 @@ def claude_code(s):
         cmd = '"$HOME/.claude-voice/.venv/bin/python" "$HOME/.claude-voice/server.py" stop 2>/dev/null || true'
         hooks.setdefault("UserPromptSubmit", []).append({"hooks": [{"type": "command", "command": cmd, "timeout": 5}]})
         s.setdefault("permissions", {}).setdefault("allow", []).append("mcp__voice")
-        if str(s.get("language", "polish")).lower() not in ("pl", "polish", "polski"):
-            print(f"  Uwaga: language = {s['language']!r}, dyktowanie /voice będzie w tym języku.")
-        s.setdefault("language", "polish")
+        if lang == "pl":  # język Claude Code (m.in. dyktowanie /voice) tylko przy polskiej mowie
+            if str(s.get("language", "polish")).lower() not in ("pl", "polish", "polski"):
+                print(f"  Uwaga: language = {s['language']!r}, dyktowanie /voice będzie w tym języku.")
+            s.setdefault("language", "polish")
         if isinstance(s.setdefault("voice", {}), dict):
             s["voice"].setdefault("enabled", True)
             s["voice"].setdefault("mode", "tap")
@@ -171,6 +236,7 @@ fi
 [[ -x "$PY" ]] || uv venv -q --clear --python 3.12 "$DIR/.venv"
 uv pip install -q --exclude-newer "$PINNED_DATE" --python "$PY" "${PACKAGES[@]}"
 patch_configs check
+choose_lang
 
 echo "3/5 Model Supertonic 3 (int8, ok. 130 MB)"
 if [[ ! -f "$DIR/model/voice.bin" ]]; then
@@ -202,12 +268,17 @@ patch_configs install
 
 echo
 echo "Test głosu..."
-"$PY" "$DIR/server.py" say "Cześć, lokalny głos działa."
+if [[ "$VOICE_LANG" == "pl" ]]; then
+  "$PY" "$DIR/server.py" say "Cześć, lokalny głos działa."
+else
+  "$PY" "$DIR/server.py" say --lang en "Hi, the local voice works."
+fi
 cat <<EOF
 
 Gotowe. Uruchom ponownie Claude Code (nowa sesja) i Claude Desktop.
   Mówienie:        poproś "odpowiedz głosem" albo "rozmawiajmy" (tryb rozmowy do "wyłącz głos")
   Dyktowanie:      /voice w Claude Code (tap: spacja start, spacja wyślij)
+  Język mowy:      $VOICE_LANG (zmiana: bash install.sh --lang kod; pojedyncza wypowiedź w innym języku: poproś)
   Głos:            poproś o zmianę albo edytuj $DIR/config.json
   Wyciszenie:      powiedz "mam spotkanie" albo "$PY" "$DIR/server.py" mute [minuty] / unmute
   Log błędów:      $DIR/voice.log

@@ -1,62 +1,68 @@
 # claude-voice
 
-**Claude odpowiada Ci na głos, po polsku. Lokalnie na Twoim Macu, bez chmury i bez opłat.**
+**Claude answers you out loud, in Polish by default. Locally on your Mac, with no cloud and no fees.**
 
-Serwer MCP dla Claude Code i Claude Desktop. Claude sam układa krótką wersję mówioną odpowiedzi i czyta ją naturalnym polskim głosem, a pełna odpowiedź zostaje na ekranie. Razem z dyktowaniem `/voice` w Claude Code rozmawiasz z Claude'em jak z człowiekiem.
+An MCP server for Claude Code and Claude Desktop. Claude writes a short spoken version of its answer and reads it in a natural voice, while the full answer stays on screen. Together with `/voice` dictation in Claude Code, you talk with Claude like with a person.
 
-## Instalacja
+## Installation
 
-Powiedz Claude Code:
+Tell Claude Code:
 
-> Sklonuj https://github.com/prbartosh/claude-voice i zainstaluj claude-voice według pliku INSTALL.md z tego repozytorium.
+> Clone https://github.com/prbartosh/claude-voice and install claude-voice following the INSTALL.md file from that repository.
 
-Albo ręcznie:
+Or manually:
 
 ```bash
 git clone https://github.com/prbartosh/claude-voice.git
-cd claude-voice && bash install.sh
+cd claude-voice && bash install.sh            # asks for the default speech language (Enter = pl)
+bash install.sh --lang en                     # or set it directly
 ```
 
-Potem uruchom ponownie Claude Code i Claude Desktop. Wymagania: macOS na Apple Silicon, ok. 250 MB na dysku, internet tylko przy instalacji.
+Then restart Claude Code and Claude Desktop. Requirements: macOS on Apple Silicon, about 250 MB of disk space, internet only during installation.
 
-## Co potrafi
+## Languages
 
-- **Mówi, kiedy chcesz.** Tylko na prośbę albo w trybie rozmowy. Z własnej inicjatywy milczy.
-- **Milknie, gdy piszesz.** Wysłanie nowej wiadomości w Claude Code od razu przerywa mowę.
-- **Dobry polski głos.** Model Supertonic 3, lider polskiego rankingu Open TTS Leaderboard (listopad 2026). Poprawnie czyta liczby. 10 głosów (5 żeńskich, 5 męskich), własne mieszanki, regulowane tempo.
-- **Szybko.** Pierwsze zdanie po ok. 0,8 s na Apple Silicon, dalsze fragmenty generują się w trakcie mówienia. Krótkie, powtarzalne frazy grają od razu z cache.
-- **Uczy się wymowy.** Poprawiasz raz, słownik pamięta na stałe.
-- **Kilka sesji naraz.** Wypowiedzi się nie nakładają, przy zmianie mówiącego słychać nazwę projektu, każda sesja ma subtelnie inny wariant głosu. Nieaktualne wypowiedzi wypadają z kolejki.
-- **Lekki.** Jeden wspólny proces trzyma model (ok. 390 MB RAM) tylko wtedy, gdy jest potrzebny. Po 10 minutach ciszy sam się wyłącza.
+The default speech language is chosen during installation: any of the 31 languages of the model (`en ko ja ar bg cs da de el es et fi fr hi hr hu id it lt lv nl pl pt ro ru sk sl sv tr uk vi`), Polish by default. It is stored as `lang` in `~/.claude-voice/config.json`; to change it, run `bash install.sh --lang <code>` again. On request (for example "say it in English"), Claude can say a single utterance in another language.
 
-## Jak z tego korzystać
+## What it can do
 
-| Powiedz albo napisz | Efekt |
+- **Speaks when you want it to.** Only on request or in conversation mode. It stays silent on its own initiative.
+- **Goes quiet when you type.** Sending a new message in Claude Code stops the speech immediately.
+- **A good Polish voice.** The Supertonic 3 model, leader of the Polish Open TTS Leaderboard ranking (November 2026). Reads numbers correctly. 10 voices (5 female, 5 male), custom blends, adjustable speed.
+- **Fast.** The first sentence after about 0.8 s on Apple Silicon, further fragments are generated while it speaks. Short, repeated phrases play immediately from the cache.
+- **Learns pronunciation.** You correct it once, the dictionary remembers it permanently.
+- **Several sessions at once.** Utterances do not overlap, when the speaking session changes you hear the project name, and each session has a subtly different variant of the voice. Outdated utterances drop out of the queue.
+- **Lightweight.** One shared process holds the model (about 390 MB of RAM) only when it is needed. After 10 minutes of silence it shuts down by itself.
+
+## How to use it
+
+| Say or type | Effect |
 |---|---|
-| „odpowiedz głosem” | ta odpowiedź także na głos |
-| „rozmawiajmy” / „wyłącz głos” | tryb rozmowy: każda odpowiedź na głos, do odwołania |
-| „powtórz” | ostatnia wypowiedź jeszcze raz, bez ponownej syntezy |
-| „czytaj Jira jako dżira” | trwały wpis w słowniku wymowy |
-| „zmień głos na żeński”, „mów szybciej” | zmiana głosu i tempa, z próbką |
-| „mam spotkanie” / „możesz znów mówić” | wyciszenie na godzinę i jego koniec |
-| „przestań mówić” | natychmiastowa cisza we wszystkich sesjach |
+| "answer out loud" ("odpowiedz głosem") | this answer also spoken |
+| "let's talk" / "voice off" ("rozmawiajmy" / "wyłącz głos") | conversation mode: every answer spoken, until you turn it off |
+| "say it in English" | this one utterance in another language |
+| "repeat" ("powtórz") | the last utterance once more, without synthesizing it again |
+| "read Jira as dżira" | a permanent entry in the pronunciation dictionary |
+| "switch to a female voice", "speak faster" | change of voice and speed, with a sample |
+| "I have a meeting" / "you can talk again" ("mam spotkanie" / "możesz znów mówić") | mute for an hour and its end |
+| "stop talking" | immediate silence in all sessions |
 
-Wyciszenie działa też z terminala, np. pod skrót klawiszowy: `~/.claude-voice/.venv/bin/python ~/.claude-voice/server.py mute 60` (oraz `unmute`).
+Muting also works from the terminal, for example under a keyboard shortcut: `~/.claude-voice/.venv/bin/python ~/.claude-voice/server.py mute 60` (and `unmute`).
 
-## Jak to działa
+## How it works
 
-Claude woła narzędzie `speak` z krótkim tekstem. Lekki serwer MCP w każdej sesji przekazuje go przez Unix socket do jednego wspólnego daemona, który syntetyzuje mowę przez [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) na CPU i odtwarza ją przez `afplay`. Hook `UserPromptSubmit` przerywa mowę, gdy wysyłasz wiadomość.
+Claude calls the `speak` tool with a short text. A lightweight MCP server in each session passes it over a Unix socket to one shared daemon, which synthesizes speech with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) on the CPU and plays it with `afplay`. A `UserPromptSubmit` hook stops the speech when you send a message.
 
-**Prywatność:** synteza mowy działa w całości lokalnie, tekst nie opuszcza komputera. Dyktowanie `/voice` to osobna funkcja Claude Code i transkrybuje mowę w chmurze Anthropic.
+**Privacy:** speech synthesis runs entirely locally, the text never leaves your computer. `/voice` dictation is a separate Claude Code feature and transcribes speech in the Anthropic cloud.
 
-## Co zmienia instalator
+## What the installer changes
 
-- `~/.claude-voice/`: serwer, Python 3.12 przez `uv` (gdy go brak: `brew install uv`), model Supertonic 3 (ok. 130 MB z GitHub releases sherpa-onnx, ze sprawdzeniem SHA-256).
-- Claude Code: serwer MCP `voice` (scope user), hook `UserPromptSubmit` przerywający mowę, uprawnienie `mcp__voice`, a jeśli nie były ustawione: język `polish` i dyktowanie `/voice` w trybie tap.
-- Claude Desktop: serwer MCP `voice` w `claude_desktop_config.json`.
+- `~/.claude-voice/`: the server, Python 3.12 via `uv` (if missing: `brew install uv`), the Supertonic 3 model (about 130 MB from the sherpa-onnx GitHub releases, with a SHA-256 check), and `config.json` with the default speech language `lang` (`--lang`, otherwise the existing value, otherwise a prompt or `pl`).
+- Claude Code: the `voice` MCP server (user scope), a `UserPromptSubmit` hook that stops speech, the `mcp__voice` permission, and `/voice` dictation in tap mode if it was not set. Only when the speech language is `pl`: the language `polish`, if it was not set.
+- Claude Desktop: the `voice` MCP server in `claude_desktop_config.json`.
 
-Każdy zmieniany plik konfiguracyjny dostaje kopię zapasową, cudze wpisy zostają. Odinstalowanie: `bash install.sh --uninstall`.
+Every Claude configuration file that is changed gets a backup (the voice `config.json` does not), other entries stay untouched. Uninstall: `bash install.sh --uninstall`.
 
-## Licencja
+## License
 
-Kod: [MIT](LICENSE). Model Supertonic 3 (Supertone Inc.) ma licencję OpenRAIL-M, jest pobierany przy instalacji i nie jest częścią repozytorium. Projekt nieoficjalny, niezwiązany z Anthropic ani Supertone.
+Code: [MIT](LICENSE). The Supertonic 3 model (Supertone Inc.) is licensed under OpenRAIL-M, is downloaded during installation and is not part of the repository. Unofficial project, not affiliated with Anthropic or Supertone.

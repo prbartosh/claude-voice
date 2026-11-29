@@ -5,7 +5,7 @@
   server.py stop         przerywa mowę we wszystkich sesjach (hook UserPromptSubmit), bez daemona
   server.py mute [min]   wycisza mowę na min minut (domyślnie 60) i przerywa ją, bez daemona
   server.py unmute       wyłącza wyciszenie, bez daemona
-  server.py say "tekst"  test silnika bez MCP i bez daemona
+  server.py say [--lang kod] "tekst"  test silnika bez MCP i bez daemona (bez --lang: język domyślny)
   server.py status       stan daemona (JSON), nie uruchamia go
   server.py shutdown     prosi działający daemon o wyjście, nie uruchamia go
   server.py daemon       wspólny daemon z modelem i kolejką mowy (startuje go serwer MCP)
@@ -49,12 +49,14 @@ AFPLAY = "/usr/bin/afplay"
 IDLE = int(os.environ.get("CLAUDE_VOICE_IDLE", "600"))  # daemon kończy się po tylu sekundach ciszy
 STALE = 600  # katalogi w tmp/ starsze niż 10 min to resztki po zabitych procesach (poza last-*)
 SLOTS = 3  # głosy sesji: slot 0 = głos bazowy, 1 i 2 = warianty
+LANG = "pl"  # domyślny język mowy, gdy config.json nie ma poprawnego "lang"
+LANGS = frozenset("en ko ja ar bg cs da de el es et fi fr hi hr hu id it lt lv nl pl pt ro ru sk sl sv tr uk vi".split())  # Supertonic 3
 DEFAULTS = {"voice": 5, "mix": {}, "speed": 1.05, "steps": 8, "threads": 4, "max_chars": 1200, "lexicon": {},
             "session_voices": True, "variants": None, "variant_weight": 0.6, "announce_project": True, "announce_speed": 1.0,
-            "max_wait": 60, "max_queue": 3}
+            "max_wait": 60, "max_queue": 3, "lang": LANG}
 
 INSTRUCTIONS = """\
-Lokalny syntezator mowy po polsku. Narzędzie speak odtwarza tekst na głośnikach użytkownika.
+Lokalny syntezator mowy. Narzędzie speak odtwarza tekst na głośnikach użytkownika.
 
 KIEDY MÓWIĆ (tylko w tych przypadkach):
 - użytkownik w bieżącej wiadomości prosi o odpowiedź głosem (np. "powiedz", "na głos", "odpowiedz głosem", "przeczytaj mi");
@@ -63,8 +65,9 @@ Poza tym nie wywołuj speak, nawet jeśli wiadomość wygląda na dyktowaną.
 
 JAK MÓWIĆ:
 - Wywołaj speak raz, na końcu tury, gdy odpowiedź jest gotowa (po pracy z innymi narzędziami). Przy długiej pracy w trybie rozmowy możesz najpierw powiedzieć jedno krótkie zdanie, np. "Sprawdzam, daj mi chwilę."
-- Tekst dla speak to osobna, krótka wersja mówiona: 1-4 zdania, naturalny język mówiony, po polsku. Bez markdownu, kodu, ścieżek, adresów URL, tabel, list i emoji. Gdy liczba lub skrót są niejednoznaczne, zapisz je słownie.
-- Angielskie słowa i nazwy w tekście dla speak zapisuj tak, jak czyta je Polak, razem z odmianą, np. "githab", "na githabie", "dżira", "w dżirze". Taka pisownia tylko w speak, na ekranie zostaje zwykła. Słownik wymowy (pronunciation) dalej poprawia to, co mimo tego brzmi źle.
+- Tekst dla speak to osobna, krótka wersja mówiona: 1-4 zdania, naturalny język mówiony. Bez markdownu, kodu, ścieżek, adresów URL, tabel, list i emoji. Gdy liczba lub skrót są niejednoznaczne, zapisz je słownie.
+- Język: wypowiedzi domyślnie w języku o kodzie <LANG>, bez parametru lang. Inny język tylko, gdy użytkownik o to prosi (np. "powiedz to po angielsku"): wtedy cały tekst wypowiedzi w tym języku i lang z jego kodem (np. "en"). Jedna wypowiedź = jeden język.
+- Obce słowa i nazwy w tekście dla speak zapisuj tak, jak wymawia je mówiący w języku wypowiedzi, razem z odmianą, po polsku np. "githab", "na githabie", "dżira", "w dżirze". Taka pisownia tylko w speak, na ekranie zostaje zwykła. Słownik wymowy (pronunciation) dalej poprawia to, co mimo tego brzmi źle (tylko w języku domyślnym).
 - Pełna odpowiedź (kod, szczegóły, listy) zostaje normalnie w tekście na ekranie. Nie pisz na ekranie, że mówisz.
 - Zmiana głosu lub tempa na prośbę użytkownika: voice_settings. Przerwanie: stop_speaking.
 - Gdy użytkownik poprawia wymowę (np. "czytaj X jako Y", "źle wymawiasz X"): pronunciation z term i say. Potem pisz X normalnie, słownik zadziała sam.
@@ -108,6 +111,13 @@ def cfg_num(cfg, key, lo, hi):
     except (TypeError, ValueError):
         pass
     return float(DEFAULTS[key])
+
+
+def default_lang(cfg):
+    """Domyślny język mowy z konfiguracji (klucz lang); kod spoza LANGS = pl."""
+    lang = cfg.get("lang")
+    lang = lang.strip().lower() if isinstance(lang, str) else None
+    return lang if lang in LANGS else LANG
 
 
 def update_config(fn):
@@ -261,12 +271,13 @@ def announce_cfg(cfg):
     return dict(cfg, speed=cfg_num(cfg, "announce_speed", 0.7, 1.5))
 
 
-def truncate(t, limit):
+def truncate(t, limit, lang):
+    """Utnij do limit znaków, najlepiej na końcu zdania; po polsku z dopiskiem, że reszta jest na ekranie."""
     if len(t) <= limit:
         return t
     cut = t[:limit]
     end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
-    return (cut[: end + 1] if end > limit * 0.5 else cut) + " Resztę masz na ekranie."
+    return (cut[: end + 1] if end > limit * 0.5 else cut) + (" Resztę masz na ekranie." if lang == "pl" else "")
 
 
 def chunks(t, first=120, size=280):
@@ -412,7 +423,7 @@ def cache_put(key, src):
 
 class Speaker:
     def __init__(self):
-        self.q = deque()  # niezaczęte zlecenia (dict: cid, token, text, project, deadline); wspólne dla wszystkich sesji
+        self.q = deque()  # niezaczęte zlecenia (dict: cid, token, text, lang, project, deadline); wspólne dla wszystkich sesji
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)  # worker czeka na zlecenia; zmiany kolejki tylko pod self.lock
         self.engine = None
@@ -423,7 +434,7 @@ class Speaker:
         self.playing = None  # id połączenia, którego mowa właśnie gra (zmiana pod self.lock)
         self.prev_cid = None  # połączenie, którego mowa ostatnio ruszyła (tylko wątek workera): zmiana = zapowiedź
         self.gone = set()  # zamknięte połączenia: ich mowa nie gra
-        self.last = {}  # id połączenia -> ostatnia wypowiedź {"text", "wavs", "complete"} (tylko daemon)
+        self.last = {}  # id połączenia -> ostatnia wypowiedź {"text", "lang", "wavs", "complete"} (tylko daemon)
         self.slots = {}  # id połączenia -> slot głosu (od pierwszej mowy do rozłączenia)
         self.projects = {}  # id połączenia -> nazwa projektu z ostatniego zlecenia
         self.clients = 0
@@ -435,7 +446,7 @@ class Speaker:
         rows = voice_rows(cfg)
         return mixed_voice_file(rows), min(max(int(slot), 0), len(rows) - 1)
 
-    def _engine(self, cfg, slot=0):
+    def _engine(self, cfg, slot, lang):
         import sherpa_onnx as so
 
         voice_file, sid = self.voice(cfg, slot)
@@ -461,24 +472,24 @@ class Speaker:
         gen.sid = sid
         gen.speed = float(cfg["speed"])
         gen.num_steps = int(cfg["steps"])
-        gen.extra = {"lang": "pl"}  # gen.extra["lang"] = ... nie działa: getter zwraca kopię
+        gen.extra = {"lang": lang}  # gen.extra["lang"] = ... nie działa: getter zwraca kopię
         return so, self.engine, gen
 
     def cancelled(self, cid, token):
         """Mowa anulowana: wyjście daemona, rozłączenie, stop albo wyciszenie (zlecenie wypada, nie czeka na koniec wyciszenia)."""
         return self.exiting or cid in self.gone or token != current_token() or muted_until() is not None
 
-    def render(self, part, path, cfg, slot=0):
-        """Zapisz WAV z tekstem part (już po słowniku) do path. Kawałki do CACHE_CHARS znaków: z cache albo do cache,
-        klucz to tekst, plik głosów, sid, speed i steps. Silnik wczytywany tylko przy syntezie."""
+    def render(self, part, path, cfg, slot, lang):
+        """Zapisz WAV z tekstem part (już po słowniku) do path w języku lang. Kawałki do CACHE_CHARS znaków: z cache
+        albo do cache, klucz to tekst, plik głosów, sid, speed, steps i język. Silnik wczytywany tylko przy syntezie."""
         key = None
         if len(part) <= CACHE_CHARS:
             voice_file, sid = self.voice(cfg, slot)
-            raw = json.dumps([part, os.path.basename(voice_file), sid, float(cfg["speed"]), int(cfg["steps"])], ensure_ascii=False)
+            raw = json.dumps([part, os.path.basename(voice_file), sid, float(cfg["speed"]), int(cfg["steps"]), lang], ensure_ascii=False)
             key = hashlib.sha1(raw.encode()).hexdigest()
             if cache_get(key, path):
                 return
-        so, tts, gen = self._engine(cfg, slot)
+        so, tts, gen = self._engine(cfg, slot, lang)
         audio = tts.generate(part, gen)
         if not so.write_wave(path, audio.samples, audio.sample_rate):
             raise RuntimeError(f"write_wave failed: {path}")
@@ -519,10 +530,12 @@ class Speaker:
         if not busy:
             self.forget(cid)  # gdy gra jego mowa, sprząta worker po jej końcu
 
-    def play(self, cid, token, text, keep=False, slot=0, announce=None):
-        """Powiedz tekst. keep: zachowaj kawałki w last_dir(cid) do powtórki (daemon). announce: zapowiedź przed tekstem."""
+    def play(self, cid, token, text, keep=False, slot=0, announce=None, lang=None):
+        """Powiedz tekst w języku lang (None: domyślny z konfiguracji). keep: zachowaj kawałki w last_dir(cid) do powtórki
+        (daemon). announce: zapowiedź przed tekstem."""
         cfg = config()
-        self.synth(cid, token, truncate(clean(text), int(cfg["max_chars"])), cfg, keep, slot, announce)
+        lang = lang or default_lang(cfg)
+        self.synth(cid, token, truncate(clean(text), int(cfg["max_chars"]), lang), cfg, keep, slot, announce, lang)
 
     def start(self, cid, token, path):
         """Uruchom afplay dla kawałka, chyba że mowę anulowano. Ten sam lock co drop(): po anulowaniu żaden kawałek już nie ruszy."""
@@ -533,9 +546,11 @@ class Speaker:
             self.prev_cid = cid
             return True
 
-    def synth(self, cid, token, spoken, cfg, keep, slot=0, announce=None):
-        """Synteza i odtwarzanie tekstu już po clean() i truncate(); słownik wymowy tuż przed syntezą.
-        Zapowiedź (gdy announce i announce_project) to osobny pierwszy kawałek, poza pamięcią powtórki."""
+    def synth(self, cid, token, spoken, cfg, keep, slot, announce, lang):
+        """Synteza i odtwarzanie tekstu już po clean() i truncate() w języku lang. Słownik wymowy tuż przed
+        syntezą, tylko w języku domyślnym. Zapowiedź (gdy announce i announce_project) to osobny pierwszy kawałek w języku
+        domyślnym, poza pamięcią powtórki."""
+        base = default_lang(cfg)
         os.makedirs(TMP, exist_ok=True)
         for d in os.listdir(TMP):  # resztki po procesach zabitych w trakcie mowy; last-* sprząta daemon
             old = os.path.join(TMP, d)
@@ -548,12 +563,12 @@ class Speaker:
             work = last_dir(cid)
             shutil.rmtree(work, ignore_errors=True)
             os.makedirs(work)
-            last = self.last[cid] = {"text": spoken, "wavs": [], "complete": False}
+            last = self.last[cid] = {"text": spoken, "lang": lang, "wavs": [], "complete": False}
         else:
             work = tempfile.mkdtemp(dir=TMP)
         lex = cfg.get("lexicon")
         parts = [("a", apply_lexicon(announce, lex), False)] if announce and cfg.get("announce_project") else []
-        parts += [(str(i), p, True) for i, p in enumerate(chunks(apply_lexicon(spoken, lex)))]
+        parts += [(str(i), p, True) for i, p in enumerate(chunks(apply_lexicon(spoken, lex) if lang == base else spoken))]
         self.work = work
         self.player = None
         ok = True  # kompletna: każdy afplay skończył się kodem 0 i nic jej nie anulowało
@@ -563,7 +578,7 @@ class Speaker:
                     ok = False
                     break
                 path = os.path.join(work, f"{name}.wav")
-                self.render(part, path, cfg if own else announce_cfg(cfg), slot)
+                self.render(part, path, cfg if own else announce_cfg(cfg), slot, lang if own else base)
                 if keep and own:
                     last["wavs"].append(path)
                 if self.player and self.player.wait() != 0:
@@ -590,11 +605,11 @@ class Speaker:
             return
         cfg = config()
         if not (last["complete"] and last["wavs"] and all(os.path.exists(p) for p in last["wavs"])):
-            return self.synth(cid, token, last["text"], cfg, True, slot, announce)  # brak pliku: np. sprzątanie starej wersji
+            return self.synth(cid, token, last["text"], cfg, True, slot, announce, last["lang"])  # brak pliku: np. sprzątanie starej wersji
         paths = list(last["wavs"])
         if announce and cfg.get("announce_project") and not self.cancelled(cid, token):
             path = os.path.join(last_dir(cid), "a.wav")
-            self.render(apply_lexicon(announce, cfg.get("lexicon")), path, announce_cfg(cfg), slot)
+            self.render(apply_lexicon(announce, cfg.get("lexicon")), path, announce_cfg(cfg), slot, default_lang(cfg))
             paths.insert(0, path)
         self.player = None
         try:
@@ -694,7 +709,7 @@ def run_daemon():
                 if job["text"] is None:
                     sp.replay(cid, token, slot, announce)
                 else:
-                    sp.play(cid, token, job["text"], keep=True, slot=slot, announce=announce)
+                    sp.play(cid, token, job["text"], keep=True, slot=slot, announce=announce, lang=job["lang"])
                 sp.last_error = None
             except Exception as e:
                 sp.last_error = repr(e)
@@ -720,7 +735,9 @@ def run_daemon():
                         project = req.get("project")
                         project = str(project)[:100] if project else None  # brak pola (stary klient): None
                         text = str(req.get("text", "")) if op == "speak" else None
-                        spoken = truncate(clean(text), int(cfg["max_chars"])) if text is not None else None  # jak w play()
+                        lang = req.get("lang")
+                        lang = lang if isinstance(lang, str) and lang in LANGS else default_lang(cfg)  # brak pola: domyślny z config.json
+                        spoken = truncate(clean(text), int(cfg["max_chars"]), lang) if text is not None else None  # jak w play()
                         pref = req.get("slot")  # slot z poprzedniego życia daemona (klient go pamięta)
                         with sp.lock:
                             if sp.exiting:
@@ -731,12 +748,12 @@ def run_daemon():
                                 if op == "speak":
                                     sp.remove_jobs(cid)  # nowa wypowiedź zastępuje niezaczęte zlecenia tej sesji
                                     if spoken:  # pamięć powtórki od przyjęcia: replay zadziała też po wyrzuceniu zlecenia
-                                        sp.last[cid] = {"text": spoken, "wavs": [], "complete": False}
+                                        sp.last[cid] = {"text": spoken, "lang": lang, "wavs": [], "complete": False}
                                 if cid not in sp.slots:  # pierwsza mowa: slot preferowany, gdy wolny, inaczej najniższy wolny, gdy brak wolnych ostatni
                                     free = set(range(SLOTS)) - set(sp.slots.values())
                                     sp.slots[cid] = pref if type(pref) is int and pref in free else min(free, default=SLOTS - 1)
                                 sp.projects[cid] = project
-                                sp.q.append({"cid": cid, "token": current_token(), "text": text, "project": project,
+                                sp.q.append({"cid": cid, "token": current_token(), "text": text, "lang": lang, "project": project,
                                              "deadline": time.monotonic() + max_wait})
                                 sp.expire()
                                 while len(sp.q) > max_queue:
@@ -892,7 +909,7 @@ def serve():
     from mcp.server.mcpserver import MCPServer
 
     client = Client()
-    mcp = MCPServer("voice", instructions=INSTRUCTIONS)
+    mcp = MCPServer("voice", instructions=INSTRUCTIONS.replace("<LANG>", default_lang(config())))
     try:  # Claude Code uruchamia serwer w katalogu projektu, Claude Desktop w "/"
         cwd = os.path.realpath(os.getcwd())
         project = None if cwd in ("/", os.path.realpath(os.path.expanduser("~"))) else os.path.basename(cwd) or None
@@ -916,24 +933,28 @@ def serve():
             slot[:] = [res["slot"]]
         return res, None
 
-    def send_speak(text):
+    def send_speak(text, lang=None):
         """Mowa przez daemon; przy wyciszeniu od razu komunikat, bez kontaktu z daemonem (i bez jego startu)."""
         until = muted_until()
         if until:
             return None, mute_note(until)
-        return send({"op": "speak", "text": text, "project": project})
+        return send({"op": "speak", "text": text, "project": project} | ({"lang": lang} if lang else {}))
 
     @mcp.tool()
-    def speak(text: str) -> str:
-        """Powiedz tekst na głos (lokalnie, po polsku). Zwraca od razu, mowa leci w tle.
+    def speak(text: str, lang: str | None = None) -> str:
+        """Powiedz tekst na głos (lokalnie). Zwraca od razu, mowa leci w tle.
         Tekst: krótka wersja mówiona, 1-4 zdania, bez markdownu, kodu, ścieżek i URL-i.
+        lang: opcjonalny kod języka wypowiedzi, np. en, de, uk; bez niego język domyślny. Tylko gdy użytkownik prosi o inny język.
         Nowe wywołanie zastępuje Twoją wypowiedź, która jeszcze nie zaczęła grać."""
+        lang = (lang or "").strip().lower() or None
+        if lang and lang not in LANGS:
+            return f"Nieznany kod języka {lang!r}, nic nie powiedziano. Obsługiwane: {', '.join(sorted(LANGS))}."
         if not os.path.exists(os.path.join(MODEL, "voice.bin")):
             return "Błąd: brak modelu. Uruchom ponownie install.sh."
         spoken = clean(text)
         if not spoken:
             return "Pusty tekst, nic nie powiedziano."
-        res, err = send_speak(spoken)
+        res, err = send_speak(spoken, lang)
         if err:
             return err
         note = f" Uwaga, poprzednia próba: {res['last_error']}" if res.get("last_error") else ""
@@ -986,7 +1007,10 @@ def serve():
             if preview and changes.keys() & {"voice", "mix", "speed"}:  # podgląd tylko przy zmianie brzmienia
                 if not muted_until():
                     stop_all()
-                _, err = send_speak("Tak teraz brzmi mój głos. Daj znać, czy zostawić.")
+                if default_lang(config()) == "pl":
+                    _, err = send_speak("Tak teraz brzmi mój głos. Daj znać, czy zostawić.")
+                else:
+                    _, err = send_speak("This is how my voice sounds now. Let me know if I should keep it.", "en")
         cfg = config()
         who = f"mieszanka {cfg['mix']}" if cfg.get("mix") else f"preset {cfg['voice']} ({'żeński' if int(cfg['voice']) < 5 else 'męski'})"
         state = (f"Głos: {who}, tempo {cfg['speed']}. "
@@ -1050,7 +1074,8 @@ def serve():
         say = " ".join(say.split())
         if not say:
             return "say nie może być pusty."
-        sample = clean(f"Teraz czytam to tak: {term}.")  # słownik działa na tekście po clean()
+        # słownik działa na tekście po clean(), tylko w języku domyślnym: poza pl próbką jest samo słowo
+        sample = clean(f"Teraz czytam to tak: {term}." if default_lang(config()) == "pl" else f"{term}.")
         if "\ue000" not in apply_lexicon(sample, {term: "\ue000"}):
             return ("Tego wpisu nie da się dopasować: przed mową tekst jest czyszczony z formatowania "
                     "(np. podkreślenia, gwiazdki, backticki, długi myślnik). Podaj słowo tak, jak wygląda w zwykłym zdaniu.")
@@ -1112,11 +1137,17 @@ def main():
         set_mute(0)
         print("Wyciszenie wyłączone.")
     elif cmd == "say":
+        args, lang = sys.argv[2:], None
+        if args[:1] == ["--lang"]:
+            lang = (args[1] if len(args) > 1 else "").strip().lower()
+            if lang not in LANGS:
+                sys.exit(f"Nieznany kod języka {lang!r}. Obsługiwane: {', '.join(sorted(LANGS))}")
+            args = args[2:]
         until = muted_until()
         if until:
             print(mute_note(until), file=sys.stderr)  # kod 0: install.sh (set -e) nie przerywa się na teście głosu
             return
-        Speaker().play(0, current_token(), " ".join(sys.argv[2:]) or "Cześć, lokalny głos działa.")
+        Speaker().play(0, current_token(), " ".join(args) or "Cześć, lokalny głos działa.", lang=lang)
     elif cmd == "serve":
         serve()
     elif cmd == "daemon":
